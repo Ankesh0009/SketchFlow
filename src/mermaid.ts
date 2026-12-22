@@ -1,4 +1,4 @@
-import { edgeAnchorPoint, elementCenter } from './binding';
+import { boundAnchorPoint, elementCenter } from './binding';
 import { createElement } from './elements';
 import { estimateTextSize, normalizePoints } from './geometry';
 import type { SketchElement } from './types';
@@ -164,7 +164,7 @@ export function parseMermaid(input: string): MermaidParseResult {
 }
 
 /**
- * Convert a parsed MermaidGraph into editable Sketchly elements with
+ * Convert a parsed MermaidGraph into editable Sketchflow elements with
  * layered auto-layout, centered labels, and bound arrows.
  */
 export function mermaidGraphToElements(
@@ -281,8 +281,15 @@ export function mermaidGraphToElements(
     const toEl = shapeById.get(edge.to);
     if (!fromEl || !toEl) continue;
 
-    const start = edgeAnchorPoint(fromEl, elementCenter(toEl), 4);
-    const end = edgeAnchorPoint(toEl, elementCenter(fromEl), 4);
+    const start = boundAnchorPoint(fromEl, elementCenter(toEl), {
+      from: elementCenter(toEl),
+      strokeWidth: 2,
+    });
+    const end = boundAnchorPoint(toEl, elementCenter(fromEl), {
+      from: elementCenter(fromEl),
+      strokeWidth: 2,
+      arrowTip: true,
+    });
     const norm = normalizePoints([start.x, start.y, end.x, end.y]);
 
     const arrow = createElement(
@@ -294,8 +301,8 @@ export function mermaidGraphToElements(
         strokeStyle: edge.style,
         roughness: 0,
         points: norm.points,
-        startBinding: { elementId: fromEl.id, focus: 0, gap: 4 },
-        endBinding: { elementId: toEl.id, focus: 0, gap: 4 },
+        startBinding: { elementId: fromEl.id, focus: 0, gap: 0 },
+        endBinding: { elementId: toEl.id, focus: 0, gap: 0 },
       },
     );
     arrowElements.push(arrow);

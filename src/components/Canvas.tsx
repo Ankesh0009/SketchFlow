@@ -1,7 +1,37 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Arrow, Circle, Ellipse, Layer, Line, Path, Rect, Shape, Stage, Transformer } from 'react-konva';
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Arrow,
+  Circle,
+  Ellipse,
+  Layer,
+  Line,
+  Path,
+  Rect,
+  Shape,
+  Stage,
+  Transformer,
+} from 'react-konva';
 import Konva from 'konva';
-import { findBindTarget } from '../binding';
+import {
+  boundAnchorPoint,
+  findBindTarget,
+  findLinearEndBindTarget,
+  recomputeBoundLinear,
+} from '../binding';
+import {
+  lockedNodePose,
+  selectionAllowsTransform,
+  transformerTargetIds,
+  unlockedElementIds,
+} from '../lock';
 
 // Cap canvas backing resolution at 2x to keep high-DPI screens fast with 1,000+ elements.
 Konva.pixelRatio = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2);
@@ -14,7 +44,10 @@ import {
   elementsInBox,
   estimateTextSize,
   hitTestElement,
+  linearWorldEndpoints,
   normalizePoints,
+  normalizeRadians,
+  setLinearAngle,
 } from '../geometry';
 import { imageFileToElement, isAllowedImageFile } from '../images';
 import { computeSnap, type SnapGuide } from '../snapping';
@@ -25,6 +58,7 @@ import { ContextMenu, type ContextMenuState } from './ContextMenu';
 import { SelectionBar, type SelectionBarHandle } from './SelectionBar';
 
 const MIN_SIZE = 8;
+const CLICK_DRAG_THRESHOLD = 4;
 const GRID = 24;
 const SELECTION_COLOR = '#4c6ef5';
 const SNAP_COLOR = '#f03e3e';
@@ -89,14 +123,18 @@ function useWindowSize() {
   useEffect(() => {
     const onResize = () => setSize({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener('resize', onResize);
-  return () => window.removeEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   }, []);
   return size;
 }
 
 function isPalmEvent(e: Event, lastPenTime: number): boolean {
   if ('touches' in e && Date.now() - lastPenTime < PALM_REJECT_MS) return true;
-  if ('pointerType' in e && (e as PointerEvent).pointerType === 'touch' && Date.now() - lastPenTime < PALM_REJECT_MS) {
+  if (
+    'pointerType' in e &&
+    (e as PointerEvent).pointerType === 'touch' &&
+    Date.now() - lastPenTime < PALM_REJECT_MS
+  ) {
     return true;
   }
   return false;
@@ -107,10 +145,24 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
   const stageRef = useRef<Konva.Stage>(null);
   const selectionBarRef = useRef<SelectionBarHandle>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
+  const startHandleRef = useRef<Konva.Circle>(null);
+  const endHandleRef = useRef<Konva.Circle>(null);
   const nodes = useRef(new Map<string, Konva.Node>());
   const dragOrigins = useRef<Map<string, { x: number; y: number }> | null>(null);
+  const pendingSelectRef = useRef<{
+    ids: string[] | null;
+    x: number;
+    y: number;
+    fromTransformer: boolean;
+  } | null>(null);
+  const selectionDraggedRef = useRef(false);
   const draftRef = useRef<Draft | null>(null);
-  const marqueeRef = useRef<{ originX: number; originY: number; box: Geometry; additive: boolean } | null>(null);
+  const marqueeRef = useRef<{
+    originX: number;
+    originY: number;
+    box: Geometry;
+    additive: boolean;
+  } | null>(null);
   const eraserHitsRef = useRef<Set<string> | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textOpenedAtRef = useRef<number>(0);
@@ -132,6 +184,11 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     points: [],
     now: 0,
   });
+  const overlayRafRef = useRef<number | null>(null);
+  const eraserTrailRef = useRef<{ x: number; y: number }[]>([]);
+  const eraserPosRef = useRef<{ x: number; y: number } | null>(null);
+  const laserPosRef = useRef<{ x: number; y: number } | null>(null);
+  const snapGuidesRef = useRef<SnapGuide[]>([]);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [textEditor, setTextEditorState] = useState<TextEditorState | null>(null);
   const textEditorRef = useRef<TextEditorState | null>(null);
@@ -170,7 +227,10 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     host.style.setProperty('--grid-size', `${dot}px`);
     host.style.setProperty('--grid-x', `${viewport.x}px`);
     host.style.setProperty('--grid-y', `${viewport.y}px`);
-    host.style.setProperty('--grid-image', dot >= 8 ? 'radial-gradient(circle, var(--grid-dot) 1px, transparent 1.5px)' : 'none');
+    host.style.setProperty(
+      '--grid-image',
+      dot >= 8 ? 'radial-gradient(circle, var(--grid-dot) 1px, transparent 1.5px)' : 'none',
+    );
   }, [viewport]);
 
   const culledList = useMemo(
@@ -190,10 +250,29 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     return el;
   }, [interactive, selectedIds, elements]);
 
-  const updateDraft = useCallback((next: Draft | null) => {
-    draftRef.current = next;
-    setDraft(next);
+  const flushOverlayPaint = useCallback(() => {
+    overlayRafRef.current = null;
+    setDraft(draftRef.current);
+    setMarquee(marqueeRef.current ? { ...marqueeRef.current.box } : null);
+    setEraserTrail(eraserTrailRef.current);
+    setEraserPos(eraserPosRef.current);
+    setLaserPos(laserPosRef.current);
+    setSnapGuides(snapGuidesRef.current);
   }, []);
+
+  const scheduleOverlayPaint = useCallback(() => {
+    if (overlayRafRef.current !== null) return;
+    overlayRafRef.current = requestAnimationFrame(flushOverlayPaint);
+  }, [flushOverlayPaint]);
+
+  const updateDraft = useCallback(
+    (next: Draft | null) => {
+      draftRef.current = next;
+      if (next) scheduleOverlayPaint();
+      else setDraft(null);
+    },
+    [scheduleOverlayPaint],
+  );
 
   const ensureLaserLoop = useCallback(() => {
     if (laserRafRef.current !== null) return;
@@ -215,6 +294,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
   useEffect(() => {
     return () => {
       if (laserRafRef.current !== null) cancelAnimationFrame(laserRafRef.current);
+      if (overlayRafRef.current !== null) cancelAnimationFrame(overlayRafRef.current);
     };
   }, []);
 
@@ -222,14 +302,18 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
   useEffect(() => {
     if (!imageError) return;
     const id = setTimeout(() => setImageError(null), 4000);
-  return () => clearTimeout(id);
+    return () => clearTimeout(id);
   }, [imageError]);
 
   // Image paste from OS clipboard (F16).
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target;
-      if (target instanceof HTMLElement && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+      )
+        return;
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
@@ -255,7 +339,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
       }
     };
     window.addEventListener('paste', onPaste);
-  return () => window.removeEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
   }, []);
 
   // Drag & drop image files onto the canvas (F16).
@@ -300,7 +384,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
       const triggerDownload = (url: string) => {
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'sketchly-board.png';
+        a.download = 'sketchflow-board.png';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -333,7 +417,8 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
   // Hold space to pan.
   useEffect(() => {
     const isTyping = (t: EventTarget | null) =>
-      t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+      t instanceof HTMLElement &&
+      (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
     const down = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || isTyping(e.target)) return;
       e.preventDefault();
@@ -346,7 +431,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
-  return () => {
+    return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
@@ -359,31 +444,36 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     const raf = requestAnimationFrame(() => {
       textareaRef.current?.focus();
     });
-  return () => cancelAnimationFrame(raf);
+    return () => cancelAnimationFrame(raf);
   }, [textEditor?.id, textEditor?.x, textEditor?.y]);
 
-  // Attach Transformer to selected non-linear nodes.
+  // Attach Transformer to unlocked selected non-linear nodes only.
   useEffect(() => {
     const transformer = transformerRef.current;
     if (!transformer) return;
-    const attached =
-      interactive && !singleLinear
-        ? selectedIds
-            .map((id) => nodes.current.get(id))
-            .filter((node): node is Konva.Node => Boolean(node))
-        : [];
+    const attached = transformerTargetIds(selectedIds, elements, {
+      interactive,
+      singleLinear: Boolean(singleLinear),
+    })
+      .map((id) => nodes.current.get(id))
+      .filter((node): node is Konva.Node => Boolean(node));
     transformer.nodes(attached);
     transformer.getLayer()?.batchDraw();
-  }, [selectedIds, culledList, interactive, singleLinear]);
+  }, [selectedIds, culledList, interactive, singleLinear, elements]);
 
   // Finish gestures even if pointer leaves stage.
   useEffect(() => {
-    const finish = () => {
+    const finish = (ev: PointerEvent) => {
       laserActiveRef.current = false;
+      if (overlayRafRef.current !== null) {
+        cancelAnimationFrame(overlayRafRef.current);
+        overlayRafRef.current = null;
+      }
 
       const eraserHits = eraserHitsRef.current;
       if (eraserHits) {
         eraserHitsRef.current = null;
+        eraserTrailRef.current = [];
         setEraserTrail([]);
         if (eraserHits.size > 0) {
           const store = useBoard.getState();
@@ -413,6 +503,38 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
           else store.select(hits);
         } else if (!m.additive) {
           store.select([]);
+        }
+      }
+
+      const pending = pendingSelectRef.current;
+      pendingSelectRef.current = null;
+      const dragged = selectionDraggedRef.current;
+      selectionDraggedRef.current = false;
+      if (pending && !dragged && ev.type !== 'pointercancel') {
+        const dist = Math.hypot(ev.clientX - pending.x, ev.clientY - pending.y);
+        if (dist <= CLICK_DRAG_THRESHOLD) {
+          const store = useBoard.getState();
+          if (pending.fromTransformer) {
+            const stage = stageRef.current;
+            const p = stage?.getRelativePointerPosition();
+            if (p) {
+              const hits = sortedListRef.current.filter((el) =>
+                hitTestElement(el, p.x, p.y, 4 / store.viewport.scale),
+              );
+              const hit = hits.length > 0 ? hits[hits.length - 1] : null;
+              if (hit && store.selectedIds.includes(hit.id)) {
+                const topGroup = hit.groupIds?.[0];
+                const groupMembers = topGroup
+                  ? sortedListRef.current
+                      .filter((item) => item.groupIds?.includes(topGroup))
+                      .map((item) => item.id)
+                  : [hit.id];
+                store.select(groupMembers);
+              }
+            }
+          } else if (pending.ids) {
+            store.select(pending.ids);
+          }
         }
       }
 
@@ -489,7 +611,8 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
             endBinding: d.endBinding,
           },
         );
-        store.addElement(el);
+        const bound = recomputeBoundLinear(el, { ...store.elements, [el.id]: el });
+        store.addElement(bound ? { ...el, ...bound } : el);
         store.select([el.id]);
         if (!store.toolLocked) store.setTool('select');
       } else if (d.kind === 'freedraw') {
@@ -518,13 +641,11 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
         store.addElement(el);
       }
     };
-    window.addEventListener('mouseup', finish);
-    window.addEventListener('touchend', finish);
     window.addEventListener('pointerup', finish);
-  return () => {
-      window.removeEventListener('mouseup', finish);
-      window.removeEventListener('touchend', finish);
+    window.addEventListener('pointercancel', finish);
+    return () => {
       window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
     };
   }, [updateDraft]);
 
@@ -549,11 +670,17 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     if (current.mode === 'sticky' && current.id) {
       const el = store.elements[current.id];
       if (el) {
-        const charsPerLine = Math.max(10, Math.floor((el.width - 24) / ((el.fontSize || 16) * 0.58)));
+        const charsPerLine = Math.max(
+          10,
+          Math.floor((el.width - 24) / ((el.fontSize || 16) * 0.58)),
+        );
         const wrappedLines = val
           .split('\n')
           .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / charsPerLine)), 0);
-        const minHeight = Math.max(el.height, Math.ceil(wrappedLines * (el.fontSize || 16) * 1.35 + 28));
+        const minHeight = Math.max(
+          el.height,
+          Math.ceil(wrappedLines * (el.fontSize || 16) * 1.35 + 28),
+        );
         store.updateElements({ [current.id]: { text: val, height: minHeight } });
       }
       return;
@@ -646,26 +773,60 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
       : [id];
 
     const shift = 'shiftKey' in e.evt && e.evt.shiftKey;
+    const button = 'button' in e.evt && typeof e.evt.button === 'number' ? e.evt.button : 0;
+    pendingSelectRef.current = null;
     if (shift) {
       const hasAll = groupMembers.every((mid) => store.selectedIds.includes(mid));
       if (hasAll) store.select(store.selectedIds.filter((sid) => !groupMembers.includes(sid)));
       else store.select(Array.from(new Set([...store.selectedIds, ...groupMembers])));
     } else if (!store.selectedIds.includes(id)) {
       store.select(groupMembers);
+    } else if (button === 0 && store.selectedIds.length > 1) {
+      const point =
+        'clientX' in e.evt && typeof e.evt.clientX === 'number'
+          ? { x: e.evt.clientX, y: e.evt.clientY }
+          : null;
+      if (point) {
+        pendingSelectRef.current = {
+          ids: groupMembers,
+          x: point.x,
+          y: point.y,
+          fromTransformer: false,
+        };
+      }
     }
   }, []);
 
-  const handleDragStart = useCallback((id: string) => {
+  const pinLockedSelectedNodes = useCallback(() => {
     const { selectedIds: selected, elements: current } = useBoard.getState();
-    const ids = selected.includes(id) ? selected : [id];
-    const origins = new Map<string, { x: number; y: number }>();
-    for (const nodeId of ids) {
-      if (current[nodeId]?.locked) continue;
-      const node = nodes.current.get(nodeId);
-      if (node) origins.set(nodeId, node.position());
+    for (const id of selected) {
+      const el = current[id];
+      if (!el || el.isDeleted || !el.locked) continue;
+      const node = nodes.current.get(id);
+      if (!node) continue;
+      const pose = lockedNodePose(el);
+      node.position({ x: pose.x, y: pose.y });
+      node.rotation(pose.rotation);
+      node.scale({ x: 1, y: 1 });
     }
-    dragOrigins.current = origins;
   }, []);
+
+  const handleDragStart = useCallback(
+    (id: string) => {
+      const { selectedIds: selected, elements: current } = useBoard.getState();
+      const ids = selected.includes(id) ? unlockedElementIds(selected, current) : [id];
+      const origins = new Map<string, { x: number; y: number }>();
+      for (const nodeId of ids) {
+        if (current[nodeId]?.locked) continue;
+        const node = nodes.current.get(nodeId);
+        if (node) origins.set(nodeId, node.position());
+      }
+      dragOrigins.current = origins;
+      selectionDraggedRef.current = true;
+      pinLockedSelectedNodes();
+    },
+    [pinLockedSelectedNodes],
+  );
 
   // Multi-select drag + snapping & alignment guides (F14).
   const syncSelectionBarLive = useCallback(() => {
@@ -680,66 +841,114 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     bar.updatePosition(rect);
   }, []);
 
-  const handleLiveRotate = useCallback((angleRadians: number) => {
-    const store = useBoard.getState();
-    const deg = (angleRadians * 180) / Math.PI;
-    for (const id of store.selectedIds) {
-      const el = store.elements[id];
-      if (!el || el.locked) continue;
-      nodes.current.get(id)?.rotation(deg);
-    }
-    transformerRef.current?.forceUpdate();
-    transformerRef.current?.getLayer()?.batchDraw();
-    syncSelectionBarLive();
-  }, [syncSelectionBarLive]);
+  const handleLiveRotate = useCallback(
+    (angleRadians: number) => {
+      const store = useBoard.getState();
+      const deg = (angleRadians * 180) / Math.PI;
+      for (const id of store.selectedIds) {
+        const el = store.elements[id];
+        if (!el || el.locked) continue;
+        const node = nodes.current.get(id);
+        if (!node) continue;
+        if (el.type === 'line' || el.type === 'arrow') {
+          const preview = setLinearAngle(el, angleRadians);
+          node.rotation(0);
+          node.position({
+            x: preview.x + preview.width / 2,
+            y: preview.y + preview.height / 2,
+          });
+          node.offset({ x: preview.width / 2, y: preview.height / 2 });
+          node.size({ width: preview.width, height: preview.height });
+          if (node.getClassName() === 'Line' || node.getClassName() === 'Arrow') {
+            (node as Konva.Line).points(preview.points ?? []);
+          } else {
+            const current = Math.atan2(
+              linearWorldEndpoints(el).y2 - linearWorldEndpoints(el).y1,
+              linearWorldEndpoints(el).x2 - linearWorldEndpoints(el).x1,
+            );
+            node.rotation(((angleRadians - current) * 180) / Math.PI);
+          }
+          const start = preview.points ?? [0, 0, preview.width, preview.height];
+          startHandleRef.current?.position({
+            x: preview.x + start[0],
+            y: preview.y + start[1],
+          });
+          endHandleRef.current?.position({
+            x: preview.x + start[start.length - 2],
+            y: preview.y + start[start.length - 1],
+          });
+        } else {
+          node.rotation(deg);
+        }
+      }
+      transformerRef.current?.forceUpdate();
+      transformerRef.current?.getLayer()?.batchDraw();
+      startHandleRef.current?.getLayer()?.batchDraw();
+      syncSelectionBarLive();
+    },
+    [syncSelectionBarLive],
+  );
 
   const handleCommitRotate = useCallback((angleRadians: number) => {
     const store = useBoard.getState();
     const patches: Record<string, Partial<SketchElement>> = {};
     for (const id of store.selectedIds) {
       const el = store.elements[id];
-      if (el && !el.isDeleted && !el.locked) patches[id] = { angle: angleRadians };
+      if (!el || el.isDeleted || el.locked) continue;
+      patches[id] =
+        el.type === 'line' || el.type === 'arrow'
+          ? setLinearAngle(el, angleRadians)
+          : { angle: normalizeRadians(angleRadians) };
+      if (el.type === 'line' || el.type === 'arrow') {
+        nodes.current.get(id)?.rotation(0);
+      }
     }
     store.updateElements(patches);
   }, []);
 
-  const handleDragMove = useCallback((e: Konva.KonvaEventObject<DragEvent>, id: string) => {
-    const origins = dragOrigins.current;
-    const origin = origins?.get(id);
-    if (!origins || !origin) return;
+  const handleDragMove = useCallback(
+    (e: Konva.KonvaEventObject<DragEvent>, id: string) => {
+      const origins = dragOrigins.current;
+      const origin = origins?.get(id);
+      if (!origins || !origin) return;
 
-    let dx = e.target.x() - origin.x;
-    let dy = e.target.y() - origin.y;
+      let dx = e.target.x() - origin.x;
+      let dy = e.target.y() - origin.y;
 
-    const store = useBoard.getState();
-    const el = store.elements[id];
-    if (el) {
-      const movingBox: Geometry = {
-        x: origin.x + dx - el.width / 2,
-        y: origin.y + dy - el.height / 2,
-        width: el.width,
-        height: el.height,
-      };
-      const otherBoxes = sortedListRef.current
-        .filter((other) => !origins.has(other.id))
-        .map((other) => elementBounds(other));
-      const snap = computeSnap(movingBox, otherBoxes, 6 / store.viewport.scale);
-      dx += snap.dx;
-      dy += snap.dy;
-      setSnapGuides(snap.guides);
-      e.target.position({ x: origin.x + dx, y: origin.y + dy });
-    }
+      const store = useBoard.getState();
+      const el = store.elements[id];
+      if (el) {
+        const movingBox: Geometry = {
+          x: origin.x + dx - el.width / 2,
+          y: origin.y + dy - el.height / 2,
+          width: el.width,
+          height: el.height,
+        };
+        const otherBoxes = sortedListRef.current
+          .filter((other) => !origins.has(other.id))
+          .map((other) => elementBounds(other));
+        const snap = computeSnap(movingBox, otherBoxes, 6 / store.viewport.scale);
+        dx += snap.dx;
+        dy += snap.dy;
+        snapGuidesRef.current = snap.guides;
+        scheduleOverlayPaint();
+        e.target.position({ x: origin.x + dx, y: origin.y + dy });
+      }
 
-    origins.forEach((o, otherId) => {
-      if (otherId !== id) nodes.current.get(otherId)?.position({ x: o.x + dx, y: o.y + dy });
-    });
-    transformerRef.current?.forceUpdate();
-    syncSelectionBarLive();
-  }, [syncSelectionBarLive]);
+      origins.forEach((o, otherId) => {
+        if (otherId !== id) nodes.current.get(otherId)?.position({ x: o.x + dx, y: o.y + dy });
+      });
+      pinLockedSelectedNodes();
+      transformerRef.current?.forceUpdate();
+      syncSelectionBarLive();
+    },
+    [pinLockedSelectedNodes, scheduleOverlayPaint, syncSelectionBarLive],
+  );
 
   const handleDragEnd = useCallback(() => {
     const origins = dragOrigins.current;
     dragOrigins.current = null;
+    snapGuidesRef.current = [];
     setSnapGuides([]);
     if (!origins) return;
     const { elements: current, updateElements } = useBoard.getState();
@@ -747,10 +956,12 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     origins.forEach((_, id) => {
       const node = nodes.current.get(id);
       const el = current[id];
-      if (node && el && !el.locked) patches[id] = { x: node.x() - el.width / 2, y: node.y() - el.height / 2 };
+      if (node && el && !el.locked)
+        patches[id] = { x: node.x() - el.width / 2, y: node.y() - el.height / 2 };
     });
+    pinLockedSelectedNodes();
     updateElements(patches);
-  }, []);
+  }, [pinLockedSelectedNodes]);
 
   const handleTransformEnd = useCallback(() => {
     const transformer = transformerRef.current;
@@ -772,10 +983,16 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
         y: node.y() - height / 2,
         width,
         height,
-        angle: (node.rotation() * Math.PI) / 180,
+        angle: normalizeRadians((node.rotation() * Math.PI) / 180),
       };
       if (el.type === 'text') {
-        const scaledFont = Math.max(10, Math.min(96, Math.round((el.fontSize || 22) * ((Math.abs(scaleX) + Math.abs(scaleY)) / 2))));
+        const scaledFont = Math.max(
+          10,
+          Math.min(
+            96,
+            Math.round((el.fontSize || 22) * ((Math.abs(scaleX) + Math.abs(scaleY)) / 2)),
+          ),
+        );
         patch.fontSize = scaledFont;
         const measured = estimateTextSize(
           el.text ?? '',
@@ -794,8 +1011,9 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
       patches[el.id] = patch;
       node.scale({ x: 1, y: 1 });
     }
+    pinLockedSelectedNodes();
     updateElements(patches);
-  }, []);
+  }, [pinLockedSelectedNodes]);
 
   // Dragging directly on the Transformer's bounding box moves ALL selected elements cleanly.
   const handleTransformerPointerDown = useCallback((e: CanvasPointerEvent) => {
@@ -808,8 +1026,38 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     if (!p) return;
 
     const store = useBoard.getState();
-    // Only click-through when a single container element is selected (keep multi-select drag intact).
-    if (store.selectedIds.length !== 1) return;
+    const shift = 'shiftKey' in e.evt && e.evt.shiftKey;
+    const button = 'button' in e.evt && typeof e.evt.button === 'number' ? e.evt.button : 0;
+    pendingSelectRef.current = null;
+    if (store.selectedIds.length !== 1) {
+      if (shift) {
+        const hits = sortedListRef.current.filter((el) =>
+          hitTestElement(el, p.x, p.y, 4 / store.viewport.scale),
+        );
+        const hit = hits.length > 0 ? hits[hits.length - 1] : null;
+        if (!hit) return;
+        const topGroup = hit.groupIds?.[0];
+        const groupMembers = topGroup
+          ? sortedListRef.current
+              .filter((item) => item.groupIds?.includes(topGroup))
+              .map((item) => item.id)
+          : [hit.id];
+        const hasAll = groupMembers.every((mid) => store.selectedIds.includes(mid));
+        if (hasAll) store.select(store.selectedIds.filter((sid) => !groupMembers.includes(sid)));
+        else store.select(Array.from(new Set([...store.selectedIds, ...groupMembers])));
+        e.cancelBubble = true;
+        return;
+      }
+      if (button === 0 && 'clientX' in e.evt && typeof e.evt.clientX === 'number') {
+        pendingSelectRef.current = {
+          ids: null,
+          x: e.evt.clientX,
+          y: e.evt.clientY,
+          fromTransformer: true,
+        };
+      }
+      return;
+    }
     const selectedId = store.selectedIds[0];
     const selectedEl = store.elements[selectedId];
     if (!selectedEl || selectedEl.isDeleted) return;
@@ -835,39 +1083,48 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     });
 
     const hit = candidates[0];
-    const shift = 'shiftKey' in e.evt && e.evt.shiftKey;
     if (shift) store.toggleSelect(hit.id);
     else store.select([hit.id]);
     e.cancelBubble = true;
   }, []);
 
-  const handleTransformerDblClick = useCallback((e: CanvasPointerEvent) => {
-    if (e.target.name() !== 'back') return;
-    const store = useBoard.getState();
-    if (store.selectedIds.length !== 1) return;
-    const id = store.selectedIds[0];
-    const el = store.elements[id];
-    if (!el || el.isDeleted) return;
-    if (el.type === 'text' || el.type === 'sticky' || el.type === 'frame') {
-      e.cancelBubble = true;
-      handleShapeDoubleClick(id);
-    }
-  }, [handleShapeDoubleClick]);
+  const handleTransformerDblClick = useCallback(
+    (e: CanvasPointerEvent) => {
+      if (e.target.name() !== 'back') return;
+      const store = useBoard.getState();
+      if (store.selectedIds.length !== 1) return;
+      const id = store.selectedIds[0];
+      const el = store.elements[id];
+      if (!el || el.isDeleted) return;
+      if (el.type === 'text' || el.type === 'sticky' || el.type === 'frame') {
+        e.cancelBubble = true;
+        handleShapeDoubleClick(id);
+      }
+    },
+    [handleShapeDoubleClick],
+  );
 
   const handleTransformerDragStart = useCallback(() => {
     const { selectedIds: selected, elements: current } = useBoard.getState();
     const origins = new Map<string, { x: number; y: number }>();
-    for (const id of selected) {
-      if (current[id]?.locked) continue;
+    for (const id of unlockedElementIds(selected, current)) {
       const node = nodes.current.get(id);
       if (node) origins.set(id, node.position());
     }
     dragOrigins.current = origins;
-  }, []);
+    selectionDraggedRef.current = true;
+    pinLockedSelectedNodes();
+  }, [pinLockedSelectedNodes]);
+
+  const handleTransformerDragMove = useCallback(() => {
+    pinLockedSelectedNodes();
+    syncSelectionBarLive();
+  }, [pinLockedSelectedNodes, syncSelectionBarLive]);
 
   const handleTransformerDragEnd = useCallback(() => {
     const origins = dragOrigins.current;
     dragOrigins.current = null;
+    snapGuidesRef.current = [];
     setSnapGuides([]);
     const { elements: current, selectedIds: selected, updateElements } = useBoard.getState();
     const ids = origins ? Array.from(origins.keys()) : selected;
@@ -875,48 +1132,54 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     for (const id of ids) {
       const node = nodes.current.get(id);
       const el = current[id];
-      if (node && el && !el.locked) patches[id] = { x: node.x() - el.width / 2, y: node.y() - el.height / 2 };
+      if (node && el && !el.locked)
+        patches[id] = { x: node.x() - el.width / 2, y: node.y() - el.height / 2 };
     }
+    pinLockedSelectedNodes();
     updateElements(patches);
-  }, []);
+  }, [pinLockedSelectedNodes]);
 
   // Line / arrow endpoint handle drag with binding snap (F13).
-  const handleEndpointDrag = useCallback((el: SketchElement, index: 0 | 1, x: number, y: number) => {
-    if (el.locked) return;
-    const store = useBoard.getState();
-    const target = findBindTarget(store.elements, { x, y }, el.id, 24 / store.viewport.scale);
-    const px = target ? target.anchor.x : x;
-    const py = target ? target.anchor.y : y;
+  const handleEndpointDrag = useCallback(
+    (el: SketchElement, index: 0 | 1, x: number, y: number) => {
+      if (el.locked) return;
+      const store = useBoard.getState();
+      const world = linearWorldEndpoints(el);
+      const from = index === 0 ? { x: world.x2, y: world.y2 } : { x: world.x1, y: world.y1 };
+      const target = findBindTarget(store.elements, { x, y }, el.id, 24 / store.viewport.scale, {
+        from,
+        strokeWidth: el.strokeWidth,
+        arrowTip: el.type === 'arrow' && index === 1,
+      });
+      const px = target ? target.anchor.x : x;
+      const py = target ? target.anchor.y : y;
 
-    const pts = el.points ?? [0, 0, el.width, el.height];
-    const worldPts = [
-      el.x + pts[0],
-      el.y + pts[1],
-      el.x + pts[pts.length - 2],
-      el.y + pts[pts.length - 1],
-    ];
-    if (index === 0) {
-      worldPts[0] = px;
-      worldPts[1] = py;
-    } else {
-      worldPts[2] = px;
-      worldPts[3] = py;
-    }
-    const norm = normalizePoints(worldPts);
-    setBindHighlightId(null);
-    store.updateElements({
-      [el.id]: {
-        x: norm.offsetX,
-        y: norm.offsetY,
-        width: norm.width,
-        height: norm.height,
-        points: norm.points,
-        ...(index === 0
-          ? { startBinding: target ? target.binding : null }
-          : { endBinding: target ? target.binding : null }),
-      },
-    });
-  }, []);
+      const worldPts = [world.x1, world.y1, world.x2, world.y2];
+      if (index === 0) {
+        worldPts[0] = px;
+        worldPts[1] = py;
+      } else {
+        worldPts[2] = px;
+        worldPts[3] = py;
+      }
+      const norm = normalizePoints(worldPts);
+      setBindHighlightId(null);
+      store.updateElements({
+        [el.id]: {
+          x: norm.offsetX,
+          y: norm.offsetY,
+          width: norm.width,
+          height: norm.height,
+          points: norm.points,
+          angle: 0,
+          ...(index === 0
+            ? { startBinding: target ? target.binding : null }
+            : { endBinding: target ? target.binding : null }),
+        },
+      });
+    },
+    [],
+  );
 
   const eraseAt = useCallback((px: number, py: number) => {
     const hits = eraserHitsRef.current;
@@ -935,6 +1198,19 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     if (added) setErasedPreview(new Set(hits));
   }, []);
 
+  const capturePointer = (e: CanvasPointerEvent) => {
+    const evt = e.evt;
+    if (!('pointerId' in evt) || typeof evt.pointerId !== 'number') return;
+    const target = evt.target;
+    if (target instanceof Element && typeof target.setPointerCapture === 'function') {
+      try {
+        target.setPointerCapture(evt.pointerId);
+      } catch {
+        // Capture can fail if the pointer is already released.
+      }
+    }
+  };
+
   // Stage pointer handlers (with stylus palm rejection F20)
   const handleStageDown = (e: CanvasPointerEvent) => {
     if ('pointerType' in e.evt && (e.evt as PointerEvent).pointerType === 'pen') {
@@ -942,6 +1218,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     } else if (isPalmEvent(e.evt, lastPenTimeRef.current)) {
       return;
     }
+    capturePointer(e);
 
     if (panMode) return;
     if (textEditor) {
@@ -963,7 +1240,9 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     if (tool === 'eraser') {
       if (pendingEraseIds) return;
       eraserHitsRef.current = new Set();
-      setEraserTrail([{ x: p.x, y: p.y }]);
+      eraserTrailRef.current = [{ x: p.x, y: p.y }];
+      eraserPosRef.current = { x: p.x, y: p.y };
+      scheduleOverlayPaint();
       eraseAt(p.x, p.y);
       return;
     }
@@ -986,7 +1265,13 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
       return;
     }
 
-    if (tool === 'rectangle' || tool === 'ellipse' || tool === 'diamond' || tool === 'sticky' || tool === 'frame') {
+    if (
+      tool === 'rectangle' ||
+      tool === 'ellipse' ||
+      tool === 'diamond' ||
+      tool === 'sticky' ||
+      tool === 'frame'
+    ) {
       updateDraft({
         kind: 'shape',
         type: tool,
@@ -1001,7 +1286,16 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     }
 
     if (tool === 'line' || tool === 'arrow') {
-      const startTarget = findBindTarget(useBoard.getState().elements, p, undefined, 24 / viewport.scale);
+      const startTarget = findBindTarget(
+        useBoard.getState().elements,
+        p,
+        undefined,
+        24 / viewport.scale,
+        {
+          strokeWidth: defaultStyle.strokeWidth,
+          arrowTip: false,
+        },
+      );
       const sx = startTarget ? startTarget.anchor.x : p.x;
       const sy = startTarget ? startTarget.anchor.y : p.y;
       setBindHighlightId(startTarget?.element.id ?? null);
@@ -1031,7 +1325,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
       const additive = 'shiftKey' in e.evt && e.evt.shiftKey;
       const box: Geometry = { x: p.x, y: p.y, width: 0, height: 0 };
       marqueeRef.current = { originX: p.x, originY: p.y, box, additive };
-      setMarquee(box);
+      scheduleOverlayPaint();
     }
   };
 
@@ -1046,9 +1340,11 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     if (!p) return;
 
     if (tool === 'laser') {
-      setLaserPos({ x: p.x, y: p.y });
-    } else if (laserPos) {
-      setLaserPos(null);
+      laserPosRef.current = { x: p.x, y: p.y };
+      scheduleOverlayPaint();
+    } else if (laserPosRef.current) {
+      laserPosRef.current = null;
+      scheduleOverlayPaint();
     }
 
     if (laserActiveRef.current) {
@@ -1062,13 +1358,16 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     }
 
     if (tool === 'eraser') {
-      setEraserPos({ x: p.x, y: p.y });
-    } else if (eraserPos) {
-      setEraserPos(null);
+      eraserPosRef.current = { x: p.x, y: p.y };
+      scheduleOverlayPaint();
+    } else if (eraserPosRef.current) {
+      eraserPosRef.current = null;
+      scheduleOverlayPaint();
     }
 
     if (eraserHitsRef.current) {
-      setEraserTrail((prev) => [...prev.slice(-24), { x: p.x, y: p.y }]);
+      eraserTrailRef.current = [...eraserTrailRef.current.slice(-24), { x: p.x, y: p.y }];
+      scheduleOverlayPaint();
       eraseAt(p.x, p.y);
       return;
     }
@@ -1077,7 +1376,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     if (m) {
       const box = boxFromPoints(m.originX, m.originY, p.x, p.y);
       m.box = box;
-      setMarquee(box);
+      scheduleOverlayPaint();
       return;
     }
 
@@ -1115,32 +1414,67 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
         targetX = d.x1 + Math.cos(angle) * len;
         targetY = d.y1 + Math.sin(angle) * len;
       }
-      const endTarget = findBindTarget(
+      const endTarget = findLinearEndBindTarget(
         useBoard.getState().elements,
         { x: targetX, y: targetY },
+        { x: d.x1, y: d.y1 },
         d.startBinding?.elementId,
         24 / viewport.scale,
+        {
+          from: { x: d.x1, y: d.y1 },
+          strokeWidth: defaultStyle.strokeWidth,
+          arrowTip: d.type === 'arrow',
+        },
       );
-      setBindHighlightId(endTarget?.element.id ?? null);
+      const x2 = endTarget ? endTarget.anchor.x : targetX;
+      const y2 = endTarget ? endTarget.anchor.y : targetY;
+      let x1 = d.x1;
+      let y1 = d.y1;
+      if (d.startBinding) {
+        const startEl = useBoard.getState().elements[d.startBinding.elementId];
+        if (startEl) {
+          const startAnchor = boundAnchorPoint(startEl, { x: d.x1, y: d.y1 }, {
+            from: { x: x2, y: y2 },
+            strokeWidth: defaultStyle.strokeWidth,
+          });
+          x1 = startAnchor.x;
+          y1 = startAnchor.y;
+        }
+      }
+      setBindHighlightId(endTarget?.element.id ?? d.startBinding?.elementId ?? null);
       updateDraft({
         ...d,
-        x2: endTarget ? endTarget.anchor.x : targetX,
-        y2: endTarget ? endTarget.anchor.y : targetY,
+        x1,
+        y1,
+        x2,
+        y2,
         endBinding: endTarget?.binding ?? null,
       });
     } else if (d.kind === 'freedraw') {
-      const lastX = d.points[d.points.length - 2];
-      const lastY = d.points[d.points.length - 1];
-      if (Math.hypot(p.x - lastX, p.y - lastY) < 1.5) return;
-      const pressure =
-        'pressure' in e.evt && typeof e.evt.pressure === 'number' && e.evt.pressure > 0
-          ? e.evt.pressure
-          : 0.5;
-      updateDraft({
-        ...d,
-        points: [...d.points, p.x, p.y],
-        pressures: [...d.pressures, pressure],
-      });
+      const stage = stageRef.current;
+      const native = e.evt;
+      const samples =
+        'getCoalescedEvents' in native && typeof native.getCoalescedEvents === 'function'
+          ? native.getCoalescedEvents()
+          : [native];
+      let points = d.points;
+      let pressures = d.pressures;
+      for (const sample of samples) {
+        if (stage && sample !== native) stage.setPointersPositions(sample);
+        const point = stage?.getRelativePointerPosition() ?? p;
+        const lastX = points[points.length - 2];
+        const lastY = points[points.length - 1];
+        if (Math.hypot(point.x - lastX, point.y - lastY) < 1.5) continue;
+        const pressure =
+          'pressure' in sample && typeof sample.pressure === 'number' && sample.pressure > 0
+            ? sample.pressure
+            : 0.5;
+        points = [...points, point.x, point.y];
+        pressures = [...pressures, pressure];
+      }
+      if (points !== d.points) {
+        updateDraft({ ...d, points, pressures });
+      }
     }
   };
 
@@ -1192,14 +1526,16 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         confirmErase();
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         cancelErase();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [pendingEraseIds, confirmErase, cancelErase]);
 
   const cursor = panMode
@@ -1214,22 +1550,12 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
             ? 'none'
             : 'crosshair';
 
-  const linearPts = singleLinear?.points ?? null;
-  const startHandle =
-    singleLinear && linearPts
-      ? { x: singleLinear.x + linearPts[0], y: singleLinear.y + linearPts[1] }
-      : null;
-  const endHandle =
-    singleLinear && linearPts
-      ? {
-          x: singleLinear.x + linearPts[linearPts.length - 2],
-          y: singleLinear.y + linearPts[linearPts.length - 1],
-        }
-      : null;
+  const linearWorld = singleLinear ? linearWorldEndpoints(singleLinear) : null;
+  const startHandle = linearWorld ? { x: linearWorld.x1, y: linearWorld.y1 } : null;
+  const endHandle = linearWorld ? { x: linearWorld.x2, y: linearWorld.y2 } : null;
   const highlightEl = bindHighlightId ? elements[bindHighlightId] : null;
 
-  const singleTextSelected =
-    selectedIds.length === 1 && elements[selectedIds[0]]?.type === 'text';
+  const singleTextSelected = selectedIds.length === 1 && elements[selectedIds[0]]?.type === 'text';
 
   const transformerAnchors = singleTextSelected
     ? ['top-left', 'top-right', 'bottom-left', 'bottom-right']
@@ -1238,7 +1564,12 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
   return (
     <div
       ref={hostRef}
+      id="canvas"
       className="canvas-host"
+      role="region"
+      aria-label="Drawing canvas"
+      aria-describedby="canvas-help"
+      tabIndex={0}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
       onContextMenu={(e) => {
@@ -1256,10 +1587,8 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
         scaleX={viewport.scale}
         scaleY={viewport.scale}
         draggable={panMode}
-        onMouseDown={handleStageDown}
-        onTouchStart={handleStageDown}
-        onMouseMove={handleStageMove}
-        onTouchMove={handleStageMove}
+        onPointerDown={handleStageDown}
+        onPointerMove={handleStageMove}
         onWheel={handleWheel}
         onDragMove={handleStageDrag}
         onDragEnd={handleStageDrag}
@@ -1279,7 +1608,9 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
               onDragEnd={handleDragEnd}
             />
           ))}
+        </Layer>
 
+        <Layer>
           {draft?.kind === 'shape' && draft.type === 'ellipse' && (
             <Ellipse
               x={draft.x + draft.width / 2}
@@ -1355,9 +1686,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
               listening={false}
             />
           )}
-        </Layer>
 
-        <Layer>
           {highlightEl && (
             <Rect
               x={highlightEl.x - 4}
@@ -1403,6 +1732,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
           {singleLinear && startHandle && endHandle && !singleLinear.locked && (
             <>
               <Circle
+                ref={startHandleRef}
                 x={startHandle.x}
                 y={startHandle.y}
                 radius={6 / viewport.scale}
@@ -1416,12 +1746,17 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
                     { x: e.target.x(), y: e.target.y() },
                     singleLinear.id,
                     24 / viewport.scale,
+                    {
+                      from: endHandle ?? undefined,
+                      strokeWidth: singleLinear.strokeWidth,
+                    },
                   );
                   setBindHighlightId(target?.element.id ?? null);
                 }}
                 onDragEnd={(e) => handleEndpointDrag(singleLinear, 0, e.target.x(), e.target.y())}
               />
               <Circle
+                ref={endHandleRef}
                 x={endHandle.x}
                 y={endHandle.y}
                 radius={6 / viewport.scale}
@@ -1435,6 +1770,11 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
                     { x: e.target.x(), y: e.target.y() },
                     singleLinear.id,
                     24 / viewport.scale,
+                    {
+                      from: startHandle ?? undefined,
+                      strokeWidth: singleLinear.strokeWidth,
+                      arrowTip: singleLinear.type === 'arrow',
+                    },
                   );
                   setBindHighlightId(target?.element.id ?? null);
                 }}
@@ -1490,7 +1830,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
                   const nx = -dy / len;
                   const ny = dx / len;
                   const life = Math.max(0, 1 - (now - pts[i].t) / lifetime);
-                  const halfW = (baseSize * 0.55) * life;
+                  const halfW = baseSize * 0.55 * life;
                   left.push({ x: pts[i].x + nx * halfW, y: pts[i].y + ny * halfW });
                   right.push({ x: pts[i].x - nx * halfW, y: pts[i].y - ny * halfW });
                 }
@@ -1545,7 +1885,7 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
             ignoreStroke
             keepRatio={singleTextSelected}
             rotateEnabled={false}
-            resizeEnabled={!selectedIds.some((id) => elements[id]?.locked)}
+            resizeEnabled={selectionAllowsTransform(selectedIds, elements)}
             shouldOverdrawWholeArea
             padding={singleTextSelected ? 3 : 0}
             anchorSize={7}
@@ -1556,14 +1896,16 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
             boundBoxFunc={(oldBox, newBox) =>
               newBox.width < MIN_SIZE || newBox.height < MIN_SIZE ? oldBox : newBox
             }
-            onMouseDown={handleTransformerPointerDown}
-            onTouchStart={handleTransformerPointerDown}
+            onPointerDown={handleTransformerPointerDown}
             onDblClick={handleTransformerDblClick}
             onDblTap={handleTransformerDblClick}
             onDragStart={handleTransformerDragStart}
-            onDragMove={syncSelectionBarLive}
+            onDragMove={handleTransformerDragMove}
             onDragEnd={handleTransformerDragEnd}
-            onTransform={syncSelectionBarLive}
+            onTransform={() => {
+              pinLockedSelectedNodes();
+              syncSelectionBarLive();
+            }}
             onTransformEnd={handleTransformEnd}
           />
         </Layer>
@@ -1576,7 +1918,9 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
           aria-label="Edit text"
           placeholder={textEditor.mode === 'frame' ? 'Frame title…' : 'Type text…'}
           value={textEditor.value}
-          onChange={(e) => setTextEditor((prev) => (prev ? { ...prev, value: e.target.value } : null))}
+          onChange={(e) =>
+            setTextEditor((prev) => (prev ? { ...prev, value: e.target.value } : null))
+          }
           onBlur={() => {
             // Ignore stray focus shift immediately after pointer-down on canvas.
             if (Date.now() - textOpenedAtRef.current < 180) {
@@ -1614,9 +1958,23 @@ export const Canvas = forwardRef<CanvasHandle>(function Canvas(_, ref) {
       )}
 
       {pendingEraseIds && (
-        <div className="confirm-bar" role="alertdialog" aria-modal="false" aria-label="Confirm erase">
+        <div
+          className="confirm-bar"
+          role="alertdialog"
+          aria-modal="false"
+          aria-label="Confirm erase"
+        >
           <span className="confirm-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" />
             </svg>
           </span>

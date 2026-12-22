@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { visibleElements } from '../elements';
 import { elementBounds } from '../geometry';
 import { imageFileToElement } from '../images';
+import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { useBoard } from '../store';
 import type { Tool } from '../types';
 
@@ -134,6 +135,8 @@ export function Toolbar() {
   const [zoomOpen, setZoomOpen] = useState(false);
   const [zoomInput, setZoomInput] = useState(() => String(Math.round(scale * 100)));
   const zoomMenuRef = useRef<HTMLDivElement>(null);
+  const zoomPopoverRef = useRef<HTMLDivElement>(null);
+  const zoomTriggerRef = useRef<HTMLButtonElement>(null);
   const zoomInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
@@ -164,16 +167,13 @@ export function Toolbar() {
         setZoomOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setZoomOpen(false);
-    };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
     };
   }, [zoomOpen]);
+
+  useMenuKeyboard(zoomOpen, zoomPopoverRef, () => setZoomOpen(false), zoomTriggerRef);
 
   const applyZoomPercent = (pct: number) => {
     if (!Number.isFinite(pct)) return;
@@ -309,6 +309,7 @@ export function Toolbar() {
         </button>
         <div className="zoom-anchor" ref={zoomMenuRef}>
           <button
+            ref={zoomTriggerRef}
             type="button"
             className="zoom-readout"
             aria-label="Zoom options"
@@ -326,7 +327,7 @@ export function Toolbar() {
           </button>
 
           {zoomOpen && (
-            <div className="zoom-popover" role="menu" aria-label="Zoom controls">
+            <div ref={zoomPopoverRef} className="zoom-popover" role="menu" aria-label="Zoom controls">
               <form
                 className="zoom-input-row"
                 onSubmit={(e) => {

@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { elementBounds } from '../geometry';
+import { elementAngleRadians, elementBounds, normalizeDegrees } from '../geometry';
 import { useBoard } from '../store';
 import type { SketchElement } from '../types';
 
@@ -10,11 +10,6 @@ export interface SelectionBarHandle {
 interface SelectionBarProps {
   onLiveRotate?: (angleRadians: number) => void;
   onCommitRotate?: (angleRadians: number) => void;
-}
-
-function normalizeDeg(rad: number): number {
-  const raw = Math.round((rad * 180) / Math.PI) % 360;
-  return raw < 0 ? raw + 360 : raw;
 }
 
 export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(function SelectionBar(
@@ -38,9 +33,9 @@ export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(fu
     updatePosition(rect) {
       const gap = 12;
       const barH = 38;
-      const left = Math.max(120, Math.min(window.innerWidth - 120, rect.x + rect.width / 2));
+      const left = Math.max(96, Math.min(window.innerWidth - 96, rect.x + rect.width / 2));
       const topY = Math.max(72, rect.y - barH - gap);
-      const bottomY = Math.min(window.innerHeight - barH - 16, rect.y + rect.height + gap);
+      const bottomY = Math.min(window.innerHeight - barH - 16, rect.y + rect.height + gap + 14);
       if (topBarRef.current) {
         topBarRef.current.style.left = `${left}px`;
         topBarRef.current.style.top = `${topY}px`;
@@ -67,11 +62,13 @@ export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(fu
   let count = 0;
   let allLocked = true;
   let firstEl: SketchElement | null = null;
+  let angleEl: SketchElement | null = null;
 
   for (const id of selectedIds) {
     const el = elements[id];
     if (!el || el.isDeleted) continue;
     if (!firstEl) firstEl = el;
+    if (!angleEl && !el.locked) angleEl = el;
     const b = elementBounds(el);
     if (b.x < minX) minX = b.x;
     if (b.y < minY) minY = b.y;
@@ -89,12 +86,12 @@ export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(fu
 
   const barH = 38;
   const gap = 12;
-  const left = Math.max(120, Math.min(window.innerWidth - 120, screenCx));
+  const left = Math.max(96, Math.min(window.innerWidth - 96, screenCx));
   const topBarY = Math.max(72, screenTop - barH - gap);
-  const bottomBarY = Math.min(window.innerHeight - barH - 16, screenBottom + gap);
+  const bottomBarY = Math.min(window.innerHeight - barH - 16, screenBottom + gap + 14);
 
-  const currentAngle = firstEl?.angle ?? 0;
-  const displayedDeg = liveDeg !== null ? liveDeg : normalizeDeg(currentAngle);
+  const currentAngle = angleEl ? elementAngleRadians(angleEl) : firstEl ? elementAngleRadians(firstEl) : 0;
+  const displayedDeg = liveDeg !== null ? liveDeg : normalizeDegrees(currentAngle);
   const store = useBoard.getState();
 
   const startCustomRotate = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -105,18 +102,25 @@ export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(fu
     const originScreenX = screenCx;
     const originScreenY = ((minY + maxY) / 2) * viewport.scale + viewport.y;
     const startPointerAngle = Math.atan2(e.clientY - originScreenY, e.clientX - originScreenX);
-    const startElementAngle = firstEl?.angle ?? 0;
+    const startElementAngle = currentAngle;
+    let lastPointerAngle = startPointerAngle;
+    let accumulated = 0;
     let latestAngle = startElementAngle;
 
     const onMove = (ev: PointerEvent) => {
       const pointerAngle = Math.atan2(ev.clientY - originScreenY, ev.clientX - originScreenX);
-      let nextAngle = startElementAngle + (pointerAngle - startPointerAngle);
+      let step = pointerAngle - lastPointerAngle;
+      if (step > Math.PI) step -= Math.PI * 2;
+      if (step < -Math.PI) step += Math.PI * 2;
+      accumulated += step;
+      lastPointerAngle = pointerAngle;
+      let nextAngle = startElementAngle + accumulated;
       if (ev.shiftKey) {
         const snap = Math.PI / 12;
         nextAngle = Math.round(nextAngle / snap) * snap;
       }
       latestAngle = nextAngle;
-      setLiveDeg(normalizeDeg(nextAngle));
+      setLiveDeg(normalizeDegrees(nextAngle));
       onLiveRotate?.(nextAngle);
     };
 
@@ -233,11 +237,13 @@ export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(fu
             title="Drag to rotate (Shift for 15° steps)"
             onPointerDown={startCustomRotate}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 11-3-6.7L21 8" />
               <path d="M21 3v5h-5" />
             </svg>
           </button>
+
+          <span className="sel-bar-divider" />
 
           {editingDeg ? (
             <form
@@ -247,6 +253,7 @@ export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(fu
                 commitManualDeg();
               }}
             >
+              <span className="sel-deg-label">Angle</span>
               <input
                 ref={degInputRef}
                 type="number"
@@ -275,18 +282,21 @@ export const SelectionBar = forwardRef<SelectionBarHandle, SelectionBarProps>(fu
                 setEditingDeg(true);
               }}
             >
+              <span className="sel-deg-label">Angle</span>
               {displayedDeg}°
             </button>
           )}
 
+          <span className="sel-bar-divider" />
+
           <button
             type="button"
             className="sel-bar-btn sel-bar-preset"
-            aria-label="Rotate 90 degrees"
-            title="Rotate +90°"
-            onClick={() => store.rotateSelected(Math.PI / 2)}
+            aria-label="Reset rotation"
+            title="Reset rotation to 0°"
+            onClick={() => store.resetSelectedRotation()}
           >
-            +90°
+            Reset
           </button>
         </div>
       )}

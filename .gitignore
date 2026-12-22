@@ -27,8 +27,18 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 
-# Test and coverage output
+# Testing files and configuration
+e2e/
+**/*.test.ts
+playwright.config.ts
 coverage/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Development scripts
+scripts/
 
 # Temporary files
 *.tmp

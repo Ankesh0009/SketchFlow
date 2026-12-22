@@ -1,6 +1,7 @@
-import { isBindable } from './binding';
+import { isBindable, refreshBoundLinearEndpoints } from './binding';
 import { FONT_FAMILY_CSS, dashForStyle, randomSeed } from './elements';
-import { elementBounds } from './geometry';
+import { getFreehandPath } from './freehand';
+import { bakeLinearAngle, elementBounds, linearWorldEndpoints, normalizeRadians } from './geometry';
 import type {
   ElementBinding,
   ElementMap,
@@ -84,33 +85,25 @@ export function elementsToJson(elements: ElementMap): string {
   return JSON.stringify(payload, null, 2);
 }
 
-export type ParseResult =
-  | { ok: true; elements: ElementMap }
-  | { ok: false; error: string };
+export type ParseResult = { ok: true; elements: ElementMap } | { ok: false; error: string };
+
+export interface SanitizeElementMapOptions {
+  /**
+   * When true, drop invalid elements instead of failing the whole map.
+   * Used to recover saved boards and snapshots. File import stays strict.
+   */
+  recover?: boolean;
+}
 
 /**
- * Strictly validate an imported JSON string before hydrating the board.
- * Guards against malformed files, oversized payloads, invalid colors,
- * non-finite numbers, and prototype pollution.
+ * Validate an elements map. File import uses strict mode; saved-data recovery
+ * can drop malformed entries and keep the rest of the board.
  */
-export function parseBoardJson(raw: string): ParseResult {
-  if (raw.length > MAX_IMPORT_BYTES) {
-    return { ok: false, error: 'File is too large (max 10 MB).' };
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: 'Invalid JSON file.' };
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, error: 'Expected a Sketchly board JSON object.' };
-  }
-
-  const record = parsed as Record<string, unknown>;
-  const rawElements = record.elements;
+export function sanitizeElementMap(
+  rawElements: unknown,
+  options: SanitizeElementMapOptions = {},
+): ParseResult {
+  const recover = options.recover === true;
   if (!rawElements || typeof rawElements !== 'object' || Array.isArray(rawElements)) {
     return { ok: false, error: 'Missing or invalid "elements" map in JSON file.' };
   }
@@ -124,10 +117,12 @@ export function parseBoardJson(raw: string): ParseResult {
   for (const [key, value] of entries) {
     if (FORBIDDEN_KEYS.has(key) || !key.trim()) continue;
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      if (recover) continue;
       return { ok: false, error: `Invalid element entry for "${key}".` };
     }
     const e = value as Record<string, unknown>;
     if (typeof e.type !== 'string' || !VALID_TYPES.has(e.type as ElementType)) {
+      if (recover) continue;
       return { ok: false, error: `Unsupported element type for "${key}".` };
     }
     if (
@@ -142,6 +137,7 @@ export function parseBoardJson(raw: string): ParseResult {
       e.height < 0 ||
       e.height > MAX_COORD
     ) {
+      if (recover) continue;
       return { ok: false, error: `Invalid geometry for element "${key}".` };
     }
 
@@ -161,7 +157,11 @@ export function parseBoardJson(raw: string): ParseResult {
       y: e.y,
       width: Math.max(0, e.width),
       height: Math.max(0, e.height),
-      angle: isFiniteNum(e.angle) ? e.angle : 0,
+      angle: isFiniteNum(e.angle)
+        ? type === 'line' || type === 'arrow'
+          ? e.angle
+          : normalizeRadians(e.angle)
+        : 0,
       strokeColor: sanitizeColor(e.strokeColor, '#1e1e1e'),
       fillColor: sanitizeColor(e.fillColor, 'transparent'),
       strokeWidth: isFiniteNum(e.strokeWidth) ? clamp(e.strokeWidth, 1, 24) : 2,
@@ -170,7 +170,10 @@ export function parseBoardJson(raw: string): ParseResult {
       roughness,
       fontSize: isFiniteNum(e.fontSize) ? clamp(e.fontSize, 8, 96) : 22,
       fontFamily:
-        e.fontFamily === 'sans' || e.fontFamily === 'serif' || e.fontFamily === 'mono' || e.fontFamily === 'hand'
+        e.fontFamily === 'sans' ||
+        e.fontFamily === 'serif' ||
+        e.fontFamily === 'mono' ||
+        e.fontFamily === 'hand'
           ? (e.fontFamily as FontFamily)
           : 'sans',
       fontBold: Boolean(e.fontBold),
@@ -195,7 +198,12 @@ export function parseBoardJson(raw: string): ParseResult {
     };
 
     if (type === 'line' || type === 'arrow' || type === 'freedraw') {
-      if (!Array.isArray(e.points) || e.points.length > MAX_POINTS || !e.points.every(isFiniteNum)) {
+      if (
+        !Array.isArray(e.points) ||
+        e.points.length > MAX_POINTS ||
+        !e.points.every(isFiniteNum)
+      ) {
+        if (recover) continue;
         return { ok: false, error: `Invalid points array for element "${key}".` };
       }
       clean.points = e.points.slice();
@@ -205,6 +213,8 @@ export function parseBoardJson(raw: string): ParseResult {
       if (type === 'line' || type === 'arrow') {
         clean.startBinding = sanitizeBinding(e.startBinding);
         clean.endBinding = sanitizeBinding(e.endBinding);
+        const baked = bakeLinearAngle(clean);
+        if (baked) Object.assign(clean, baked);
       }
     }
 
@@ -222,12 +232,16 @@ export function parseBoardJson(raw: string): ParseResult {
 
     if (type === 'image') {
       if (typeof e.src !== 'string' || !SAFE_IMAGE_SRC_RE.test(e.src)) {
+        if (recover) continue;
         return { ok: false, error: `Invalid image source for element "${key}".` };
       }
       clean.src = e.src;
     }
 
-    if (Array.isArray(e.groupIds) && e.groupIds.every((g) => typeof g === 'string' && !FORBIDDEN_KEYS.has(g))) {
+    if (
+      Array.isArray(e.groupIds) &&
+      e.groupIds.every((g) => typeof g === 'string' && !FORBIDDEN_KEYS.has(g))
+    ) {
       clean.groupIds = e.groupIds.slice(0, 16);
     }
 
@@ -259,7 +273,32 @@ export function parseBoardJson(raw: string): ParseResult {
     }
   }
 
-  return { ok: true, elements: sanitized };
+  return { ok: true, elements: refreshBoundLinearEndpoints(sanitized) };
+}
+
+/**
+ * Strictly validate an imported JSON string before hydrating the board.
+ * Guards against malformed files, oversized payloads, invalid colors,
+ * non-finite numbers, and prototype pollution.
+ */
+export function parseBoardJson(raw: string): ParseResult {
+  if (raw.length > MAX_IMPORT_BYTES) {
+    return { ok: false, error: 'File is too large (max 10 MB).' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: 'Invalid JSON file.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Expected a Sketchflow board JSON object.' };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  return sanitizeElementMap(record.elements);
 }
 
 export interface SvgExportOptions {
@@ -267,10 +306,23 @@ export interface SvgExportOptions {
   padding?: number;
 }
 
-/** Pure SVG serializer built from the element map with strict XML escaping. */
-export function elementsToSvg(
+function needsRoughSvg(el: SketchElement): boolean {
+  return (
+    el.roughness > 0 &&
+    (el.type === 'rectangle' ||
+      el.type === 'ellipse' ||
+      el.type === 'diamond' ||
+      el.type === 'line' ||
+      el.type === 'arrow')
+  );
+}
+
+type RoughSvgModule = typeof import('./roughCache');
+
+function renderElementsToSvg(
   elements: SketchElement[],
-  options: SvgExportOptions = {},
+  options: SvgExportOptions,
+  rough: RoughSvgModule | null,
 ): string {
   const padding = options.padding ?? 24;
   if (elements.length === 0) {
@@ -302,7 +354,9 @@ export function elementsToSvg(
 
   if (options.background && options.background !== 'transparent') {
     const bg = sanitizeColor(options.background, '#ffffff');
-    parts.push(`<rect x="${vx.toFixed(1)}" y="${vy.toFixed(1)}" width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${bg}"/>`);
+    parts.push(
+      `<rect x="${vx.toFixed(1)}" y="${vy.toFixed(1)}" width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${bg}"/>`,
+    );
   }
 
   for (const el of elements) {
@@ -314,10 +368,47 @@ export function elementsToSvg(
     const cx = el.x + el.width / 2;
     const cy = el.y + el.height / 2;
     const deg = ((el.angle * 180) / Math.PI).toFixed(2);
-    const transform = el.angle ? ` transform="rotate(${deg} ${cx.toFixed(1)} ${cy.toFixed(1)})"` : '';
+    const transform = el.angle
+      ? ` transform="rotate(${deg} ${cx.toFixed(1)} ${cy.toFixed(1)})"`
+      : '';
     const base = `stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="${fill}" opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}${transform}`;
 
-    if (el.type === 'rectangle') {
+    const roughSvg = rough && needsRoughSvg(el) ? rough.getRoughDrawable(el) : null;
+
+    if (roughSvg && rough) {
+      const localTransform = el.angle
+        ? `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${deg}) translate(${(-el.width / 2).toFixed(1)} ${(-el.height / 2).toFixed(1)})`
+        : `translate(${el.x.toFixed(1)} ${el.y.toFixed(1)})`;
+      parts.push(`<g transform="${localTransform}">`);
+      parts.push(
+        rough.roughDrawableToSvg(roughSvg, {
+          stroke,
+          fill: fill === 'none' ? 'none' : fill,
+          strokeWidth: el.strokeWidth,
+          opacity,
+          dashAttr,
+        }),
+      );
+      if (el.type === 'arrow') {
+        const pts = el.points ?? [0, 0, el.width, el.height];
+        if (pts.length >= 4) {
+          const x1 = pts[pts.length - 4];
+          const y1 = pts[pts.length - 3];
+          const x2 = pts[pts.length - 2];
+          const y2 = pts[pts.length - 1];
+          const angle = Math.atan2(y2 - y1, x2 - x1);
+          const headLen = Math.max(10, el.strokeWidth * 4);
+          const ax1 = x2 - headLen * Math.cos(angle - Math.PI / 6);
+          const ay1 = y2 - headLen * Math.sin(angle - Math.PI / 6);
+          const ax2 = x2 - headLen * Math.cos(angle + Math.PI / 6);
+          const ay2 = y2 - headLen * Math.sin(angle + Math.PI / 6);
+          parts.push(
+            `<path d="M ${ax1.toFixed(1)} ${ay1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)} L ${ax2.toFixed(1)} ${ay2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${el.strokeWidth}" opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"/>`,
+          );
+        }
+      }
+      parts.push('</g>');
+    } else if (el.type === 'rectangle') {
       parts.push(
         `<rect x="${el.x.toFixed(1)}" y="${el.y.toFixed(1)}" width="${el.width.toFixed(1)}" height="${el.height.toFixed(1)}" rx="2" ${base}/>`,
       );
@@ -334,18 +425,17 @@ export function elementsToSvg(
       ].join(' ');
       parts.push(`<polygon points="${pts}" ${base}/>`);
     } else if (el.type === 'line' || el.type === 'arrow') {
-      const pts = el.points ?? [0, 0, el.width, el.height];
-      if (pts.length >= 4) {
-        const d: string[] = [];
-        for (let i = 0; i < pts.length; i += 2) {
-          d.push(`${i === 0 ? 'M' : 'L'} ${(el.x + pts[i]).toFixed(1)} ${(el.y + pts[i + 1]).toFixed(1)}`);
-        }
-        parts.push(`<path d="${d.join(' ')}" ${base}/>`);
+      const world = linearWorldEndpoints(el);
+      if ((el.points ?? [0, 0, el.width, el.height]).length >= 4) {
+        const linearBase = `stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="${fill}" opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}`;
+        parts.push(
+          `<path d="M ${world.x1.toFixed(1)} ${world.y1.toFixed(1)} L ${world.x2.toFixed(1)} ${world.y2.toFixed(1)}" ${linearBase}/>`,
+        );
         if (el.type === 'arrow') {
-          const x1 = el.x + pts[pts.length - 4];
-          const y1 = el.y + pts[pts.length - 3];
-          const x2 = el.x + pts[pts.length - 2];
-          const y2 = el.y + pts[pts.length - 1];
+          const x1 = world.x1;
+          const y1 = world.y1;
+          const x2 = world.x2;
+          const y2 = world.y2;
           const angle = Math.atan2(y2 - y1, x2 - x1);
           const headLen = Math.max(10, el.strokeWidth * 4);
           const ax1 = x2 - headLen * Math.cos(angle - Math.PI / 6);
@@ -353,19 +443,18 @@ export function elementsToSvg(
           const ax2 = x2 - headLen * Math.cos(angle + Math.PI / 6);
           const ay2 = y2 - headLen * Math.sin(angle + Math.PI / 6);
           parts.push(
-            `<path d="M ${ax1.toFixed(1)} ${ay1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)} L ${ax2.toFixed(1)} ${ay2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${el.strokeWidth}" opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"${transform}/>`,
+            `<path d="M ${ax1.toFixed(1)} ${ay1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)} L ${ax2.toFixed(1)} ${ay2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${el.strokeWidth}" opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"/>`,
           );
         }
       }
     } else if (el.type === 'freedraw') {
       const pts = el.points ?? [];
       if (pts.length >= 4) {
-        const d: string[] = [];
-        for (let i = 0; i < pts.length; i += 2) {
-          d.push(`${i === 0 ? 'M' : 'L'} ${(el.x + pts[i]).toFixed(1)} ${(el.y + pts[i + 1]).toFixed(1)}`);
-        }
+        const localTransform = el.angle
+          ? `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${deg}) translate(${(-el.width / 2).toFixed(1)} ${(-el.height / 2).toFixed(1)})`
+          : `translate(${el.x.toFixed(1)} ${el.y.toFixed(1)})`;
         parts.push(
-          `<path d="${d.join(' ')}" fill="none" stroke="${stroke}" stroke-width="${el.strokeWidth}" opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round"${transform}/>`,
+          `<path d="${getFreehandPath(pts, el.strokeWidth, el.pressures)}" fill="${stroke}" stroke="${stroke}" stroke-width="1" opacity="${opacity}" transform="${localTransform}"/>`,
         );
       }
     } else if (el.type === 'text') {
@@ -376,8 +465,14 @@ export function elementsToSvg(
       const weight = el.fontBold ? 'bold' : 'normal';
       const style = el.fontItalic ? 'italic' : 'normal';
       const deco = el.fontUnderline ? ' text-decoration="underline"' : '';
-      const anchor = el.textAlign === 'center' ? 'middle' : el.textAlign === 'right' ? 'end' : 'start';
-      const tx = el.textAlign === 'center' ? el.x + el.width / 2 : el.textAlign === 'right' ? el.x + el.width : el.x;
+      const anchor =
+        el.textAlign === 'center' ? 'middle' : el.textAlign === 'right' ? 'end' : 'start';
+      const tx =
+        el.textAlign === 'center'
+          ? el.x + el.width / 2
+          : el.textAlign === 'right'
+            ? el.x + el.width
+            : el.x;
       const tspans = lines
         .map(
           (line, idx) =>
@@ -388,7 +483,8 @@ export function elementsToSvg(
         `<text x="${tx.toFixed(1)}" y="${(el.y + fontSize).toFixed(1)}" fill="${stroke}" font-size="${fontSize}" font-family="${family}" font-weight="${weight}" font-style="${style}" text-anchor="${anchor}"${deco} opacity="${opacity}"${transform}>${tspans}</text>`,
       );
     } else if (el.type === 'sticky') {
-      const stickyFill = el.fillColor === 'transparent' ? '#ffec99' : sanitizeColor(el.fillColor, '#ffec99');
+      const stickyFill =
+        el.fillColor === 'transparent' ? '#ffec99' : sanitizeColor(el.fillColor, '#ffec99');
       parts.push(
         `<rect x="${el.x.toFixed(1)}" y="${el.y.toFixed(1)}" width="${el.width.toFixed(1)}" height="${el.height.toFixed(1)}" rx="6" fill="${stickyFill}" stroke="rgba(0,0,0,0.08)" opacity="${opacity}"${transform}/>`,
       );
@@ -422,3 +518,19 @@ export function elementsToSvg(
   return parts.join('');
 }
 
+/** Synchronous SVG export for previews that do not need rough.js drawables. */
+export function elementsToSvgSync(
+  elements: SketchElement[],
+  options: SvgExportOptions = {},
+): string {
+  return renderElementsToSvg(elements, options, null);
+}
+
+/** Pure SVG serializer built from the element map with strict XML escaping. */
+export async function elementsToSvg(
+  elements: SketchElement[],
+  options: SvgExportOptions = {},
+): Promise<string> {
+  const rough = elements.some(needsRoughSvg) ? await import('./roughCache') : null;
+  return renderElementsToSvg(elements, options, rough);
+}

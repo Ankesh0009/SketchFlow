@@ -49,6 +49,10 @@ export function useShortcuts() {
         return;
       }
 
+      if (document.querySelector('[aria-modal="true"]')) {
+        return;
+      }
+
       const store = useBoard.getState();
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();

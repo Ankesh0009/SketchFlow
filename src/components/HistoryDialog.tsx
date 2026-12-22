@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useModalFocus } from '../hooks/useModalFocus';
 import {
   deleteSnapshot,
   listSnapshots,
@@ -24,6 +25,8 @@ interface HistoryDialogProps {
 export function HistoryDialog({ open, onClose }: HistoryDialogProps) {
   const [snapshots, setSnapshots] = useState<BoardSnapshot[] | null>(null);
   const [label, setLabel] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(open, dialogRef, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -67,16 +70,18 @@ export function HistoryDialog({ open, onClose }: HistoryDialogProps) {
 
   return (
     <div
+      ref={dialogRef}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Version history"
+      aria-labelledby="history-dialog-title"
+      tabIndex={-1}
       onClick={onClose}
     >
       <div className="modal-card history-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h2>Version history</h2>
+            <h2 id="history-dialog-title">Version history</h2>
             <p className="modal-subtitle">
               Saved locally in IndexedDB (keeps up to 25 snapshots).
             </p>
@@ -87,7 +92,7 @@ export function HistoryDialog({ open, onClose }: HistoryDialogProps) {
             aria-label="Close version history"
             onClick={onClose}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M18 6L6 18M6 6l12 12" />
             </svg>
           </button>
@@ -138,7 +143,7 @@ export function HistoryDialog({ open, onClose }: HistoryDialogProps) {
                     title="Delete snapshot"
                     onClick={() => void handleDelete(snap.id)}
                   >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
                     </svg>
                   </button>

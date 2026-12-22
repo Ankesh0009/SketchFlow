@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createElement, visibleElements } from './elements';
+import { linearAngleRadians, linearWorldEndpoints } from './geometry';
 import { MAX_SCALE, useBoard } from './store';
 
 const box = { x: 10, y: 20, width: 100, height: 60 };
@@ -212,6 +213,13 @@ describe('locked elements', () => {
     useBoard.getState().sendToBack();
     useBoard.getState().groupSelected();
     useBoard.getState().ungroupSelected();
+
+    const movedUnlocked = useBoard.getState().elements[unlocked.id];
+    expect(movedUnlocked.x).toBe(170);
+    expect(movedUnlocked.y).toBe(40);
+    expect(movedUnlocked.angle).toBeCloseTo(Math.PI / 2);
+    expect(movedUnlocked.strokeColor).toBe('#e03131');
+
     useBoard.getState().deleteElementsByIds([locked.id]);
     useBoard.getState().deleteSelected();
 
@@ -226,5 +234,81 @@ describe('locked elements', () => {
 
     // Unlocked sibling in the same selection was still modified & deleted.
     expect(useBoard.getState().elements[unlocked.id].isDeleted).toBe(true);
+  });
+
+  it('toggles lock on the current selection, including mixed selections', () => {
+    const locked = createElement('rectangle', box, { locked: true });
+    const unlocked = createElement('ellipse', { x: 160, y: 20, width: 80, height: 60 });
+    useBoard.getState().addElements([locked, unlocked]);
+
+    useBoard.getState().select([unlocked.id]);
+    useBoard.getState().toggleLockSelected();
+    expect(useBoard.getState().elements[unlocked.id].locked).toBe(true);
+
+    useBoard.getState().toggleLockSelected();
+    expect(useBoard.getState().elements[unlocked.id].locked).toBe(false);
+
+    useBoard.getState().select([locked.id, unlocked.id]);
+    useBoard.getState().toggleLockSelected();
+    expect(useBoard.getState().elements[locked.id].locked).toBe(true);
+    expect(useBoard.getState().elements[unlocked.id].locked).toBe(true);
+
+    useBoard.getState().toggleLockSelected();
+    expect(useBoard.getState().elements[locked.id].locked).toBe(false);
+    expect(useBoard.getState().elements[unlocked.id].locked).toBe(false);
+
+    useBoard.getState().undo();
+    expect(useBoard.getState().elements[locked.id].locked).toBe(true);
+    expect(useBoard.getState().elements[unlocked.id].locked).toBe(true);
+  });
+
+  it('does not move, rotate, restyle, or delete a locked-only selection', () => {
+    const locked = createElement('rectangle', box, { locked: true });
+    useBoard.getState().addElement(locked);
+    useBoard.getState().select([locked.id]);
+    const origColor = locked.strokeColor;
+
+    useBoard.getState().nudgeSelected(12, 8);
+    useBoard.getState().rotateSelected(Math.PI / 2);
+    useBoard.getState().applyStyle({ strokeColor: '#e03131' });
+    useBoard.getState().deleteSelected();
+
+    const after = useBoard.getState().elements[locked.id];
+    expect(after.isDeleted).toBe(false);
+    expect(after.x).toBe(box.x);
+    expect(after.y).toBe(box.y);
+    expect(after.width).toBe(box.width);
+    expect(after.height).toBe(box.height);
+    expect(after.angle).toBe(0);
+    expect(after.strokeColor).toBe(origColor);
+  });
+});
+
+describe('line rotation', () => {
+  it('rotates line endpoints, undoes, and redoes the geometry change', () => {
+    const line = createElement(
+      'line',
+      { x: 40, y: 40, width: 120, height: 1 },
+      { points: [0, 0, 120, 0] },
+    );
+    useBoard.getState().addElement(line);
+    useBoard.getState().select([line.id]);
+
+    useBoard.getState().rotateSelected(Math.PI / 2);
+    const rotated = useBoard.getState().elements[line.id];
+    expect(rotated.angle).toBe(0);
+    expect((linearAngleRadians(rotated) * 180) / Math.PI).toBeCloseTo(90);
+    const ends = linearWorldEndpoints(rotated);
+    expect(ends.x1).toBeCloseTo(ends.x2);
+    expect(Math.abs(ends.y2 - ends.y1)).toBeCloseTo(120);
+
+    useBoard.getState().undo();
+    const undone = useBoard.getState().elements[line.id];
+    expect(linearWorldEndpoints(undone)).toEqual(linearWorldEndpoints(line));
+
+    useBoard.getState().redo();
+    expect((linearAngleRadians(useBoard.getState().elements[line.id]) * 180) / Math.PI).toBeCloseTo(
+      90,
+    );
   });
 });

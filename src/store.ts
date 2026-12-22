@@ -9,7 +9,13 @@ import {
   nextZIndex,
   syncZIndexCounter,
 } from './elements';
-import { estimateTextSize } from './geometry';
+import {
+  estimateTextSize,
+  isLinearElement,
+  resetElementOrientation,
+  normalizeRadians,
+  rotateLinearElement,
+} from './geometry';
 import type {
   ElementMap,
   ElementStyle,
@@ -169,6 +175,7 @@ interface BoardState {
   pasteClipboard: () => void;
   nudgeSelected: (dx: number, dy: number) => void;
   rotateSelected: (deltaRadians: number) => void;
+  resetSelectedRotation: () => void;
   toggleLockSelected: () => void;
   bringToFront: () => void;
   sendToBack: () => void;
@@ -359,7 +366,10 @@ export const useBoard = create<BoardState>()((set, get) => ({
   updateElements: (patches) =>
     set((s) => {
       const arrowPatches = computeBoundArrowPatches(s.elements, patches);
-      const mergedPatches = { ...arrowPatches, ...patches };
+      const mergedPatches: Record<string, Partial<SketchElement>> = { ...patches };
+      for (const [id, patch] of Object.entries(arrowPatches)) {
+        mergedPatches[id] = { ...mergedPatches[id], ...patch };
+      }
       const next = { ...s.elements };
       const now = Date.now();
       let changed = false;
@@ -419,9 +429,25 @@ export const useBoard = create<BoardState>()((set, get) => ({
     for (const id of selectedIds) {
       const el = elements[id];
       if (el && !el.isDeleted && !el.locked) {
-        patches[id] = { angle: el.angle + deltaRadians };
+        patches[id] = isLinearElement(el)
+          ? rotateLinearElement(el, deltaRadians)
+          : { angle: normalizeRadians(el.angle + deltaRadians) };
       }
     }
+    updateElements(patches);
+  },
+
+  resetSelectedRotation: () => {
+    const { selectedIds, elements, updateElements } = get();
+    if (selectedIds.length === 0) return;
+    const patches: Record<string, Partial<SketchElement>> = {};
+    for (const id of selectedIds) {
+      const el = elements[id];
+      if (el && !el.isDeleted && !el.locked) {
+        patches[id] = resetElementOrientation(el);
+      }
+    }
+    if (Object.keys(patches).length === 0) return;
     updateElements(patches);
   },
 

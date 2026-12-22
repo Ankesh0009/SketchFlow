@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useModalFocus } from '../hooks/useModalFocus';
 import type { StarterTemplate } from '../templates';
 import { useBoard } from '../store';
 
@@ -10,17 +11,19 @@ interface TemplateDialogProps {
 export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
   const theme = useBoard((s) => s.theme);
   const [preview, setPreview] = useState<{ id: string; svg: string; count: number } | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(Boolean(template), dialogRef, onClose);
 
   useEffect(() => {
     if (!template) return;
     let active = true;
     const els = template.build();
-    void import('../serializer').then(({ elementsToSvg }) => {
-      if (!active) return;
-      const svg = elementsToSvg(els, {
+    void import('../serializer').then(async ({ elementsToSvg }) => {
+      const svg = await elementsToSvg(els, {
         background: theme === 'dark' ? '#18191e' : '#f8f8f6',
         padding: 28,
       });
+      if (!active) return;
       setPreview({ id: template.id, svg, count: els.length });
     });
     return () => {
@@ -39,16 +42,18 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
 
   return (
     <div
+      ref={dialogRef}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`Preview ${template.name} template`}
+      aria-labelledby="template-dialog-title"
+      tabIndex={-1}
       onClick={onClose}
     >
       <div className="modal-card template-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h2>{template.name}</h2>
+            <h2 id="template-dialog-title">{template.name}</h2>
             <p className="modal-subtitle">{template.description}</p>
           </div>
           <button
@@ -57,7 +62,7 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
             aria-label="Close template preview"
             onClick={onClose}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M18 6L6 18M6 6l12 12" />
             </svg>
           </button>

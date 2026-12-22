@@ -1,5 +1,15 @@
 import { memo, useEffect, useState } from 'react';
-import { Arrow, Ellipse, Group, Image as KonvaImage, Line, Path, Rect, Shape, Text } from 'react-konva';
+import {
+  Arrow,
+  Ellipse,
+  Group,
+  Image as KonvaImage,
+  Line,
+  Path,
+  Rect,
+  Shape,
+  Text,
+} from 'react-konva';
 import type Konva from 'konva';
 import { FONT_FAMILY_CSS, dashForStyle } from '../elements';
 import { getFreehandPath } from '../freehand';
@@ -211,7 +221,7 @@ export const ShapeNode = memo(function ShapeNode({
   const rough = useRoughModule(needsRough);
 
   const dash = dashForStyle(el.strokeStyle, el.strokeWidth);
-  const rotation = (el.angle * 180) / Math.PI;
+  const rotation = el.type === 'line' || el.type === 'arrow' ? 0 : (el.angle * 180) / Math.PI;
   const cx = el.x + el.width / 2;
   const cy = el.y + el.height / 2;
   const hitStrokeWidth = Math.max(el.strokeWidth, 16);
@@ -227,8 +237,7 @@ export const ShapeNode = memo(function ShapeNode({
     perfectDrawEnabled: false,
     shadowForStrokeEnabled: false,
     ref: (node: Konva.Node | null) => register(el.id, node),
-    onMouseDown: (e: CanvasPointerEvent) => onDown(e, el.id),
-    onTouchStart: (e: CanvasPointerEvent) => onDown(e, el.id),
+    onPointerDown: (e: CanvasPointerEvent) => onDown(e, el.id),
     onDblClick: () => onDoubleClick(el.id),
     onDblTap: () => onDoubleClick(el.id),
     onDragStart: () => onDragStart(el.id),

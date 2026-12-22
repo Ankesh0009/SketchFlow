@@ -22,7 +22,7 @@ if (import.meta.env.DEV && Number.isFinite(stressCount) && stressCount > 0) {
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js').catch(() => {
+    void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {
       // Offline support is progressive; ignore registration failures.
     });
   });

@@ -1,13 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useModalFocus } from '../hooks/useModalFocus';
 import { mermaidGraphToElements, parseMermaid } from '../mermaid';
-import { elementsToSvg } from '../serializer';
+import { elementsToSvgSync } from '../serializer';
 import { useBoard } from '../store';
 
 const EXAMPLES: { label: string; code: string }[] = [
   {
     label: 'Flowchart',
     code: `flowchart TD
-  A[Open Sketchly] --> B{Need Login?}
+  A[Open Sketchflow] --> B{Need Login?}
   B -->|No| C[Draw Immediately]
   B -->|Yes| D[Sign In]
   C --> E((Share Link))`,
@@ -38,13 +39,15 @@ interface MermaidDialogProps {
 export function MermaidDialog({ open, onClose }: MermaidDialogProps) {
   const [code, setCode] = useState(EXAMPLES[0].code);
   const theme = useBoard((s) => s.theme);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(open, dialogRef, onClose);
 
   const parsed = useMemo(() => parseMermaid(code), [code]);
 
   const previewSvg = useMemo(() => {
     if (!parsed.ok) return null;
     const previewEls = mermaidGraphToElements(parsed.graph, 0, 0);
-    return elementsToSvg(previewEls, {
+    return elementsToSvgSync(previewEls, {
       background: theme === 'dark' ? '#18191e' : '#fafaf8',
       padding: 28,
     });
@@ -65,16 +68,18 @@ export function MermaidDialog({ open, onClose }: MermaidDialogProps) {
 
   return (
     <div
+      ref={dialogRef}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Import Mermaid diagram"
+      aria-labelledby="mermaid-dialog-title"
+      tabIndex={-1}
       onClick={onClose}
     >
       <div className="modal-card mermaid-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h2>Mermaid to Sketchly</h2>
+            <h2 id="mermaid-dialog-title">Mermaid to Sketchflow</h2>
             <p className="modal-subtitle">
               Paste flowchart syntax to insert editable shapes with bound arrows.
             </p>
@@ -85,7 +90,7 @@ export function MermaidDialog({ open, onClose }: MermaidDialogProps) {
             aria-label="Close Mermaid dialog"
             onClick={onClose}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M18 6L6 18M6 6l12 12" />
             </svg>
           </button>
@@ -108,6 +113,7 @@ export function MermaidDialog({ open, onClose }: MermaidDialogProps) {
           <textarea
             className="mermaid-textarea"
             aria-label="Mermaid flowchart code"
+            data-autofocus="true"
             spellCheck={false}
             value={code}
             onChange={(e) => setCode(e.target.value)}

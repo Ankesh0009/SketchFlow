@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import { useModalFocus } from '../hooks/useModalFocus';
 import { useBoard } from '../store';
 
 const GROUPS = [
@@ -41,27 +43,31 @@ const GROUPS = [
 export function ShortcutsDialog() {
   const open = useBoard((s) => s.shortcutsOpen);
   const setOpen = useBoard((s) => s.setShortcutsOpen);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(open, dialogRef, () => setOpen(false));
 
   if (!open) return null;
 
   return (
     <div
+      ref={dialogRef}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Keyboard shortcuts"
+      aria-labelledby="shortcuts-dialog-title"
+      tabIndex={-1}
       onClick={() => setOpen(false)}
     >
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>Keyboard shortcuts</h2>
+          <h2 id="shortcuts-dialog-title">Keyboard shortcuts</h2>
           <button
             type="button"
             className="tool-button"
             aria-label="Close shortcuts dialog"
             onClick={() => setOpen(false)}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M18 6L6 18M6 6l12 12" />
             </svg>
           </button>

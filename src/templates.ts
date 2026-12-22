@@ -1,4 +1,4 @@
-import { edgeAnchorPoint, elementCenter } from './binding';
+import { boundAnchorPoint, elementCenter } from './binding';
 import { createElement } from './elements';
 import { normalizePoints } from './geometry';
 import type { SketchElement } from './types';
@@ -11,8 +11,15 @@ export interface StarterTemplate {
 }
 
 function connectArrow(from: SketchElement, to: SketchElement, strokeColor = '#495057'): SketchElement {
-  const start = edgeAnchorPoint(from, elementCenter(to), 4);
-  const end = edgeAnchorPoint(to, elementCenter(from), 4);
+  const start = boundAnchorPoint(from, elementCenter(to), {
+    from: elementCenter(to),
+    strokeWidth: 2,
+  });
+  const end = boundAnchorPoint(to, elementCenter(from), {
+    from: elementCenter(from),
+    strokeWidth: 2,
+    arrowTip: true,
+  });
   const norm = normalizePoints([start.x, start.y, end.x, end.y]);
   return createElement(
     'arrow',
@@ -22,8 +29,8 @@ function connectArrow(from: SketchElement, to: SketchElement, strokeColor = '#49
       strokeWidth: 2,
       roughness: 0,
       points: norm.points,
-      startBinding: { elementId: from.id, focus: 0, gap: 4 },
-      endBinding: { elementId: to.id, focus: 0, gap: 4 },
+      startBinding: { elementId: from.id, focus: 0, gap: 0 },
+      endBinding: { elementId: to.id, focus: 0, gap: 0 },
     },
   );
 }

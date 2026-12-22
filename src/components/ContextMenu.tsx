@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { useBoard } from '../store';
 
 export interface ContextMenuState {
@@ -22,16 +23,13 @@ export function ContextMenu({ menu, onClose }: ContextMenuProps) {
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
     };
   }, [menu, onClose]);
+
+  useMenuKeyboard(Boolean(menu), ref, onClose);
 
   if (!menu) return null;
 

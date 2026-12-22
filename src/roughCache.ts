@@ -95,3 +95,45 @@ export function clearRoughCache(): void {
   cache.clear();
 }
 
+function drawableSetToPath(ops: Drawable['sets'][number]['ops']): string {
+  const parts: string[] = [];
+  for (const item of ops) {
+    const data = item.data;
+    if (item.op === 'move') parts.push(`M ${data[0].toFixed(2)} ${data[1].toFixed(2)}`);
+    else if (item.op === 'lineTo') parts.push(`L ${data[0].toFixed(2)} ${data[1].toFixed(2)}`);
+    else if (item.op === 'bcurveTo') {
+      parts.push(
+        `C ${data[0].toFixed(2)} ${data[1].toFixed(2)} ${data[2].toFixed(2)} ${data[3].toFixed(2)} ${data[4].toFixed(2)} ${data[5].toFixed(2)}`,
+      );
+    }
+  }
+  return parts.join(' ');
+}
+
+/** Convert a rough.js drawable into SVG path elements in local element coordinates. */
+export function roughDrawableToSvg(
+  drawable: Drawable,
+  options: {
+    stroke: string;
+    fill: string;
+    strokeWidth: number;
+    opacity: string;
+    dashAttr: string;
+  },
+): string {
+  const paths: string[] = [];
+  for (const set of drawable.sets) {
+    const d = drawableSetToPath(set.ops);
+    if (!d) continue;
+    if (set.type === 'fillPath') {
+      paths.push(
+        `<path d="${d}" fill="${options.fill}" stroke="none" opacity="${options.opacity}"/>`,
+      );
+    } else {
+      paths.push(
+        `<path d="${d}" fill="none" stroke="${options.stroke}" stroke-width="${options.strokeWidth}" opacity="${options.opacity}" stroke-linecap="round" stroke-linejoin="round"${options.dashAttr}/>`,
+      );
+    }
+  }
+  return paths.join('');
+}

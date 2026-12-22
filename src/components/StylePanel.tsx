@@ -128,7 +128,7 @@ function MorphShell({
       >
         <GearIcon />
       </button>
-      <div className="panel-morph-body" aria-hidden={!isOpen}>
+      <div className="panel-morph-body" aria-hidden={!isOpen} inert={!isOpen ? true : undefined}>
         {children}
       </div>
     </aside>

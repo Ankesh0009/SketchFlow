@@ -4,12 +4,12 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'public/sw.js'] },
+  { ignores: ['dist', 'node_modules', 'public/sw.js', 'playwright-report', 'test-results'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   prettierConfig,
   {
-    files: ['src/**/*.{ts,tsx}'],
+    files: ['src/**/*.{ts,tsx}', 'e2e/**/*.ts', 'playwright.config.ts'],
     plugins: {
       'react-hooks': reactHooks,
     },
@@ -21,4 +21,3 @@ export default tseslint.config(
     },
   },
 );
-

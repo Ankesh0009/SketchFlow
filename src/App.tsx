@@ -107,12 +107,21 @@ export function App() {
 
   return (
     <>
+      <a className="skip-link" href="#canvas">
+        Skip to canvas
+      </a>
       <Canvas ref={canvasRef} />
       <Tooltip />
       {!presenting && (
         <>
-          <div className="brand-badge" aria-label="Sketchly">
-            Sketchly
+          <div className="brand-badge">
+            <img
+              className="brand-logo"
+              src={theme === 'dark' ? '/logo-on-dark.svg' : '/logo.svg'}
+              alt="Sketchflow"
+              width={130}
+              height={32}
+            />
           </div>
           <Toolbar />
           <StylePanel />
@@ -143,6 +152,10 @@ export function App() {
           />
         )}
       </Suspense>
+      <div id="canvas-help" className="sr-only">
+        Drawing canvas. Choose a tool from the toolbar or use keyboard shortcuts. Arrow keys move
+        the current selection. Press question mark for the full shortcut list.
+      </div>
       <div className="sr-only" aria-live="polite">
         {`Tool: ${tool}. ${selectedCount === 0 ? 'No selection.' : `${selectedCount} selected.`}`}
       </div>

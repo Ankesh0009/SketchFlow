@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { visibleElements } from '../elements';
+import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { useBoard } from '../store';
 import type { StarterTemplate } from '../templates';
 
@@ -37,6 +38,10 @@ export function TopRightMenu({
   const [templates, setTemplates] = useState<StarterTemplate[] | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const exportTriggerRef = useRef<HTMLButtonElement>(null);
+  const saveMenuRef = useRef<HTMLDivElement>(null);
+  const saveTriggerRef = useRef<HTMLButtonElement>(null);
 
   const theme = useBoard((s) => s.theme);
   const toggleTheme = useBoard((s) => s.toggleTheme);
@@ -63,19 +68,14 @@ export function TopRightMenu({
         setSaveOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        setSaveOpen(false);
-      }
-    };
     window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKey);
     };
   }, [open, saveOpen]);
+
+  useMenuKeyboard(open, exportMenuRef, () => setOpen(false), exportTriggerRef);
+  useMenuKeyboard(saveOpen, saveMenuRef, () => setSaveOpen(false), saveTriggerRef);
 
   useEffect(() => {
     if (!error) return;
@@ -87,15 +87,15 @@ export function TopRightMenu({
     const { elementsToSvg } = await import('../serializer');
     const list = visibleElements(useBoard.getState().elements);
     const bg = withBg ? (theme === 'dark' ? '#121214' : '#fafaf8') : undefined;
-    const svg = elementsToSvg(list, { background: bg });
-    downloadBlob(svg, 'sketchly-board.svg', 'image/svg+xml;charset=utf-8');
+    const svg = await elementsToSvg(list, { background: bg });
+    downloadBlob(svg, 'sketchflow-board.svg', 'image/svg+xml;charset=utf-8');
     setOpen(false);
   };
 
   const handleExportJson = async () => {
     const { elementsToJson } = await import('../serializer');
     const json = elementsToJson(useBoard.getState().elements);
-    downloadBlob(json, 'sketchly-board.json', 'application/json;charset=utf-8');
+    downloadBlob(json, 'sketchflow-board.json', 'application/json;charset=utf-8');
     setOpen(false);
   };
 
@@ -137,9 +137,11 @@ export function TopRightMenu({
     <div className="top-right-controls" ref={menuRef}>
       <div className="menu-anchor">
         <button
+          ref={saveTriggerRef}
           type="button"
           className={`save-pill ${autosaveEnabled ? `save-${saveStatus}` : 'save-off'}`}
           data-no-tooltip="true"
+          aria-label={`Save status: ${statusLabel}`}
           aria-live="polite"
           aria-expanded={saveOpen}
           aria-haspopup="menu"
@@ -153,7 +155,7 @@ export function TopRightMenu({
         </button>
 
         {saveOpen && (
-          <div className="dropdown-menu save-dropdown" role="menu">
+          <div ref={saveMenuRef} className="dropdown-menu save-dropdown" role="menu" aria-label="Save options">
             <div className="save-toggle-row">
               <span>Autosave</span>
               <button
@@ -210,6 +212,7 @@ export function TopRightMenu({
         </button>
 
         <button
+          ref={exportTriggerRef}
           type="button"
           className="chrome-pill-btn"
           aria-label="Export and import menu"
@@ -224,7 +227,7 @@ export function TopRightMenu({
         </button>
 
         {open && (
-          <div className="dropdown-menu" role="menu">
+          <div ref={exportMenuRef} className="dropdown-menu" role="menu" aria-label="Export and import">
             <button
               type="button"
               role="menuitem"

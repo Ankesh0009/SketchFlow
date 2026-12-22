@@ -1,22 +1,24 @@
 
-# Keep source files consistent across operating systems
+# Normalize line endings
 * text=auto
 
-# Use LF for source and configuration files
-*.js text eol=lf
-*.jsx text eol=lf
-*.ts text eol=lf
-*.tsx text eol=lf
-*.css text eol=lf
-*.html text eol=lf
-*.json text eol=lf
-*.md text eol=lf
-*.svg text eol=lf
-*.yml text eol=lf
-*.yaml text eol=lf
-*.webmanifest text eol=lf
+# Source files
+*.js text
+*.jsx text
+*.ts text
+*.tsx text
+*.css text
+*.html text
+*.json text
+*.md text
 
-# Preserve binary files
+# SVG and configuration files
+*.svg text
+*.webmanifest text
+*.yml text
+*.yaml text
+
+# Binary assets
 *.png binary
 *.jpg binary
 *.jpeg binary
