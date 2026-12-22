@@ -1,0 +1,20 @@
+{
+  "name": "Sketchly — Open-source Whiteboard",
+  "short_name": "Sketchly",
+  "description": "A free, open-source whiteboard. Draw it. Share it. Draw it together.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#4c6ef5",
+  "background_color": "#fafaf8",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+
